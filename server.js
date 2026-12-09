@@ -74,13 +74,15 @@ app.post('/api/equipos', async (req, res) => {
 });
 
 // --- 3. JUGADORES ---
-app.get('/api/jugadores/equipo/:equipoId', async (req, res) => {
+app.post('/api/jugadores', async (req, res) => {
+  const { equipo_id, nombre_completo, documento_identidad, dorsal, posicion } = req.body;
   try {
     const result = await pool.query(
-      'SELECT * FROM jugadores WHERE equipo_id = $1 ORDER BY dorsal ASC',
-      [req.params.equipoId]
+      `INSERT INTO jugadores (equipo_id, nombre_completo, documento_identidad, dorsal, posicion, estado)
+       VALUES ($1, $2, $3, $4, $5, 'activo') RETURNING *`,
+      [equipo_id, nombre_completo, documento_identidad, dorsal, posicion]
     );
-    res.json(result.rows);
+    res.status(201).json(result.rows[0]);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
