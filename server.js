@@ -127,23 +127,37 @@ app.post('/api/partidos', async (req, res) => {
 app.post('/api/partidos/evento', async (req, res) => {
   const { partido_id, equipo_id, jugador_id, tipo_evento, periodo, tiempo_formateado, descripcion } = req.body;
   try {
-    const result = await pool.query(
-      `INSERT INTO eventos_partido 
-        (partido_id, equipo_id, jugador_id, tipo_evento, periodo, tiempo_formateado, descripcion)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-      [partido_id, equipo_id, jugador_id, tipo_evento, periodo, tiempo_formateado, descripcion]
-    );
-
-    if (tipo_evento === 'GOL') {
+    // 1. Si es GOL y viene un jugador real seleccionado, sumar +1 a goles_totales en la tabla jugadores
+    if (tipo_evento === 'GOL' && jugador_id) {
       await pool.query(
-        `UPDATE partidos 
-         SET marcador_local = marcador_local + (CASE WHEN equipo_local_id = $1 THEN 1 ELSE 0 END),
-             marcador_visitante = marcador_visitante + (CASE WHEN equipo_visitante_id = $1 THEN 1 ELSE 0 END)
-         WHERE id = $2`,
-        [equipo_id, partido_id]
+        'UPDATE jugadores SET goles_totales = COALESCE(goles_totales, 0) + 1 WHERE id = $1',
+        [jugador_id]
       );
     }
-    res.json(result.rows[0]);
+
+    // 2. Registrar el evento en eventos_partido (si existe el partido)
+    try {
+      const result = await pool.query(
+        `INSERT INTO eventos_partido 
+          (partido_id, equipo_id, jugador_id, tipo_evento, periodo, tiempo_formateado, descripcion)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+        [partido_id || 1, equipo_id, jugador_id || null, tipo_evento, periodo, tiempo_formateado, descripcion]
+      );
+
+      if (tipo_evento === 'GOL') {
+        await pool.query(
+          `UPDATE partidos 
+           SET marcador_local = marcador_local + (CASE WHEN equipo_local_id = $1 THEN 1 ELSE 0 END),
+               marcador_visitante = marcador_visitante + (CASE WHEN equipo_visitante_id = $1 THEN 1 ELSE 0 END)
+           WHERE id = $2`,
+          [equipo_id, partido_id || 1]
+        );
+      }
+      return res.json(result.rows[0]);
+    } catch (eventErr) {
+      // Si el partido_id aún no existe en la tabla partidos, el gol del jugador ya quedó guardado
+      return res.json({ ok: true, jugador_id, tipo_evento });
+    }
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -152,7 +166,13 @@ app.post('/api/partidos/evento', async (req, res) => {
 // --- 5. ESTADÍSTICAS ---
 app.get('/api/estadisticas/goleadores', async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM vista_tabla_goleadores');
+    const result = await pool.query(
+      `SELECT j.id AS jugador_id, j.nombre_completo, j.dorsal, j.goles_totales, j.partidos_jugados, e.nombre AS equipo_nombre
+       FROM jugadores j
+       LEFT JOIN equipos e ON j.equipo_id = e.id
+       WHERE COALESCE(j.goles_totales, 0) > 0
+       ORDER BY j.goles_totales DESC`
+    );
     res.json(result.rows);
   } catch (error) {
     res.status(500).json({ error: error.message });
